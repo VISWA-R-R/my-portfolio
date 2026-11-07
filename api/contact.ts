@@ -1,5 +1,4 @@
 import { validateContactInput, TARGET_PORTFOLIO_EMAIL } from '../utils/contactValidation.js';
-import nodemailer from 'nodemailer';
 
 const rateHistory = new Map<string, number[]>();
 const WINDOW_MS = 15 * 60 * 1000;
@@ -44,12 +43,11 @@ export default async function handler(request: any, response: any) {
 
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM;
-  const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
-  if ((!apiKey || !from) && !smtpConfigured) {
+  if (!apiKey || !from) {
     return response.status(503).json({
       success: false,
       code: 'EMAIL_SERVICE_NOT_CONFIGURED',
-      error: 'Email delivery is not configured. Add Resend credentials (RESEND_API_KEY and EMAIL_FROM) or SMTP credentials (SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, and optional SMTP_FROM) to Vercel, then redeploy.',
+      error: 'Email delivery is not configured. Add RESEND_API_KEY and a Resend-verified EMAIL_FROM in Vercel Project Settings → Environment Variables, then redeploy.',
     });
   }
 
@@ -62,33 +60,6 @@ export default async function handler(request: any, response: any) {
   const html = `<h2>New portfolio contact message</h2><p><strong>From:</strong> ${escapedName} &lt;${escapedEmail}&gt;</p><p style="white-space:pre-wrap">${escapedMessage}</p>`;
 
   try {
-    // Resend is preferred when configured; SMTP permits Gmail without owning a domain.
-    if (!apiKey || !from) {
-      const port = Number(process.env.SMTP_PORT) || 587;
-      const transporter = nodemailer.createTransport({
-        host: process.env.SMTP_HOST,
-        port,
-        secure: process.env.SMTP_SECURE === 'true' || port === 465,
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-      });
-      const info = await transporter.sendMail({
-        from: process.env.SMTP_FROM || process.env.SMTP_USER,
-        to: TARGET_PORTFOLIO_EMAIL,
-        replyTo: clean.email,
-        subject,
-        text,
-        html,
-      });
-      if (!info.messageId) {
-        return response.status(502).json({ success: false, error: 'The SMTP service did not confirm acceptance of the message. Please try again.' });
-      }
-      return response.status(200).json({
-        success: true,
-        id: info.messageId,
-        message: `Your message was accepted by the email service for ${TARGET_PORTFOLIO_EMAIL}.`,
-      });
-    }
-
     const providerResponse = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -106,14 +77,16 @@ export default async function handler(request: any, response: any) {
       console.error('Resend rejected portfolio email:', providerResponse.status, result);
       return response.status(502).json({
         success: false,
-        error: 'The email provider rejected the message. Check the verified sender address and Resend settings, then try again.',
+        error: typeof result.message === 'string'
+          ? `Resend could not accept the message: ${result.message}`
+          : 'Resend could not accept the message. Check the API key and verified sender address, then try again.',
       });
     }
 
     return response.status(200).json({
       success: true,
       id: result.id,
-      message: `Your message was accepted by the email service for ${TARGET_PORTFOLIO_EMAIL}.`,
+      message: `Resend accepted your message for ${TARGET_PORTFOLIO_EMAIL}.`,
     });
   } catch (error) {
     console.error('Resend request failed:', error);

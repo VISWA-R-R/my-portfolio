@@ -3,7 +3,6 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import nodemailer from 'nodemailer';
 import { validateContactInput, TARGET_PORTFOLIO_EMAIL } from './utils/contactValidation.js';
 
 dotenv.config();
@@ -29,11 +28,8 @@ function isRateLimited(ip: string): boolean {
   return false;
 }
 
-function getActiveEmailProvider(): 'resend' | 'smtp' | 'sendgrid' | 'none' {
-  if (process.env.RESEND_API_KEY) return 'resend';
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) return 'smtp';
-  if (process.env.SENDGRID_API_KEY) return 'sendgrid';
-  return 'none';
+function isResendConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
 }
 
 async function startServer() {
@@ -57,10 +53,10 @@ async function startServer() {
 
   // Status endpoint so client and user can inspect delivery readiness
   app.get('/api/contact/status', (req, res) => {
-    const provider = getActiveEmailProvider();
+    const configured = isResendConfigured();
     res.json({
-      configured: provider !== 'none',
-      provider,
+      configured,
+      provider: configured ? 'resend' : 'none',
       destination: TARGET_PORTFOLIO_EMAIL,
     });
   });
@@ -96,12 +92,11 @@ async function startServer() {
     }
 
     const clean = validation.cleanData;
-    const provider = getActiveEmailProvider();
-
-    if (provider === 'none') {
+    if (!isResendConfigured()) {
       return res.status(503).json({
         success: false,
-        error: 'Email delivery is not configured on this server. Add RESEND_API_KEY, SMTP credentials, or SENDGRID_API_KEY to the deployment environment.',
+        code: 'EMAIL_SERVICE_NOT_CONFIGURED',
+        error: 'Email delivery is not configured. Add RESEND_API_KEY and a Resend-verified EMAIL_FROM in Vercel Project Settings → Environment Variables, then redeploy.',
       });
     }
 
@@ -121,109 +116,43 @@ async function startServer() {
     `;
 
     try {
-      if (provider === 'resend') {
-        const fromAddress = process.env.EMAIL_FROM || 'Viswa Portfolio <onboarding@resend.dev>';
-        const resendRes = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            from: fromAddress,
-            to: [TARGET_PORTFOLIO_EMAIL],
-            reply_to: clean.email,
-            subject: emailSubject,
-            text: emailText,
-            html: emailHtml,
-          }),
-        });
-
-        const resendData = await resendRes.json();
-        if (!resendRes.ok) {
-          console.error('Resend delivery error:', resendData);
-          return res.status(502).json({
-            success: false,
-            error: resendData.message || 'Email delivery failed through Resend service.',
-          });
-        }
-
-        return res.json({
-          success: true,
-          message: `Your message was accepted by the email service for ${TARGET_PORTFOLIO_EMAIL}.`,
-          id: resendData.id,
-        });
-      }
-
-      if (provider === 'smtp') {
-        const transporter = nodemailer.createTransport({
-          host: process.env.SMTP_HOST,
-          port: Number(process.env.SMTP_PORT) || 587,
-          secure: process.env.SMTP_SECURE === 'true',
-          auth: {
-            user: process.env.SMTP_USER,
-            pass: process.env.SMTP_PASS,
-          },
-        });
-
-        const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER;
-        const info = await transporter.sendMail({
-          from: `"Portfolio Contact" <${fromAddress}>`,
-          to: TARGET_PORTFOLIO_EMAIL,
-          replyTo: clean.email,
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: process.env.EMAIL_FROM,
+          to: [TARGET_PORTFOLIO_EMAIL],
+          reply_to: clean.email,
           subject: emailSubject,
           text: emailText,
           html: emailHtml,
-        });
+        }),
+      });
 
-        return res.json({
-          success: true,
-          message: `Your message was accepted by the email service for ${TARGET_PORTFOLIO_EMAIL}.`,
-          id: info.messageId,
-        });
-      }
-
-      if (provider === 'sendgrid') {
-        const fromAddress = process.env.EMAIL_FROM || 'no-reply@viswa-portfolio.dev';
-        const sgRes = await fetch('https://api.sendgrid.com/v3/mail/send', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${process.env.SENDGRID_API_KEY}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            personalizations: [{ to: [{ email: TARGET_PORTFOLIO_EMAIL }] }],
-            from: { email: fromAddress, name: 'Portfolio Contact' },
-            reply_to: { email: clean.email, name: clean.name },
-            subject: emailSubject,
-            content: [
-              { type: 'text/plain', value: emailText },
-              { type: 'text/html', value: emailHtml },
-            ],
-          }),
-        });
-
-        if (!sgRes.ok) {
-          const sgError = await sgRes.text();
-          console.error('SendGrid error:', sgError);
-          return res.status(502).json({
-            success: false,
-            error: 'Failed to dispatch email via SendGrid.',
-          });
-        }
-
-        return res.json({
-          success: true,
-          message: `Your message was accepted by the email service for ${TARGET_PORTFOLIO_EMAIL}.`,
+      const resendData = await resendRes.json().catch(() => ({}));
+      if (!resendRes.ok || typeof resendData.id !== 'string' || !resendData.id) {
+        console.error('Resend rejected portfolio email:', resendRes.status, resendData);
+        return res.status(502).json({
+          success: false,
+          error: typeof resendData.message === 'string'
+            ? `Resend could not accept the message: ${resendData.message}`
+            : 'Resend could not accept the message. Check the API key and verified sender address, then try again.',
         });
       }
 
-      return res.status(500).json({ success: false, error: 'Email provider configuration is invalid.' });
+      return res.json({
+        success: true,
+        message: `Resend accepted your message for ${TARGET_PORTFOLIO_EMAIL}.`,
+        id: resendData.id,
+      });
     } catch (err: any) {
       console.error('Error dispatching contact email:', err);
-      return res.status(500).json({
+      return res.status(502).json({
         success: false,
-        error: 'Internal server error while sending email. Please try again.',
+        error: 'Could not reach Resend. Your message remains in the form; please try again later.',
       });
     }
   });

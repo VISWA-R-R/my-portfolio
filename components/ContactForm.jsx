@@ -83,7 +83,7 @@ export default function ContactForm() {
       }
 
       setStatus("success");
-      setStatusMessage(result.message || `Your message has been sent to ${TARGET_PORTFOLIO_EMAIL}.`);
+      setStatusMessage(result.message || `Resend accepted your message for ${TARGET_PORTFOLIO_EMAIL}.`);
       setFormData({ name: "", email: "", message: "" });
     } catch (err) {
       // Network or delivery error: strictly preserve entered message
@@ -144,7 +144,7 @@ export default function ContactForm() {
           {serverConfig.available && serverConfig.configured === false && (
             <div className="form-error-banner wide" role="alert">
               <strong>Email delivery is not configured.</strong>
-              <p className="error-text">On Vercel, add Resend's <code>RESEND_API_KEY</code> and verified <code>EMAIL_FROM</code>, or SMTP's <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_SECURE</code>, <code>SMTP_USER</code>, and <code>SMTP_PASS</code> in Project Settings → Environment Variables, then redeploy. For Gmail, an App Password is required; your current Google account says that option is unavailable.</p>
+              <p className="error-text">Add <code>RESEND_API_KEY</code> and a Resend-verified <code>EMAIL_FROM</code> in Vercel Project Settings → Environment Variables, then redeploy.</p>
             </div>
           )}
           <div className="form-heading-row">
@@ -240,10 +240,10 @@ export default function ContactForm() {
               {errorCode === "EMAIL_SERVICE_NOT_CONFIGURED" && (
                 <div className="config-help-box">
                   <p>
-                    <strong>Set up email delivery for this portfolio:</strong>
+                    <strong>Resend setup required:</strong>
                   </p>
                   <p>
-                    Add <code>RESEND_API_KEY</code>, <code>SENDGRID_API_KEY</code>, or <code>SMTP_HOST</code>, <code>SMTP_USER</code>, and <code>SMTP_PASS</code> to the server environment. Keep these credentials private. The server will then deliver messages to <code>{TARGET_PORTFOLIO_EMAIL}</code>.
+                    Add <code>RESEND_API_KEY</code> and a Resend-verified <code>EMAIL_FROM</code> in Vercel Project Settings → Environment Variables, then redeploy. Keep the API key server-side. Messages go to <code>{TARGET_PORTFOLIO_EMAIL}</code>.
                   </p>
                 </div>
               )}
