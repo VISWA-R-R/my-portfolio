@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import { validateContactInput, TARGET_PORTFOLIO_EMAIL } from "../utils/contactValidation.js";
 
 export default function ContactForm() {
@@ -16,34 +16,7 @@ export default function ContactForm() {
   const [status, setStatus] = useState("idle"); // idle | submitting | success | error
   const [statusMessage, setStatusMessage] = useState("");
   const [errorCode, setErrorCode] = useState("");
-  const [serverConfig, setServerConfig] = useState({ available: null, configured: null, provider: "", problem: "" });
   const [copied, setCopied] = useState(false);
-  const submissionInProgress = useRef(false);
-
-  // Check server contact configuration status on load
-  useEffect(() => {
-    let active = true;
-    fetch("/api/contact/status")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active && data) {
-          setServerConfig({
-            available: true,
-            configured: Boolean(data.configured),
-            provider: data.provider || "",
-            problem: "",
-          });
-        } else if (active) {
-          setServerConfig({ available: false, configured: false, provider: "", problem: "not-found" });
-        }
-      })
-      .catch(() => {
-        if (active) setServerConfig({ available: false, configured: false, provider: "", problem: "unreachable" });
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -55,8 +28,6 @@ export default function ContactForm() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (submissionInProgress.current || status === "submitting") return;
-    if (serverConfig.available !== true || serverConfig.configured !== true) return;
 
     // Client-side validation
     const validation = validateContactInput(formData);
@@ -66,35 +37,52 @@ export default function ContactForm() {
     }
 
     setErrors({});
-    submissionInProgress.current = true;
     setStatus("submitting");
     setStatusMessage("");
     setErrorCode("");
 
     try {
-      const response = await fetch("/api/contact", {
+      // Same method as the working classic portfolio: browser -> FormSubmit (no server needed, works on Vercel)
+      const response = await fetch(`https://formsubmit.co/ajax/${TARGET_PORTFOLIO_EMAIL}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(validation.cleanData),
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          name: validation.cleanData.name,
+          email: validation.cleanData.email,
+          message: validation.cleanData.message,
+          _subject: `New Portfolio Message from ${validation.cleanData.name}`,
+          _replyto: validation.cleanData.email,
+          _template: "table",
+          _captcha: "false",
+        }),
       });
+
       const result = await response.json().catch(() => null);
-      if (!response.ok || !result?.success) {
-        throw new Error(result?.error || `Could not send your message to ${TARGET_PORTFOLIO_EMAIL}. Please try again.`);
+      const ok = response.ok && (result?.success === true || result?.success === "true");
+
+      if (!ok) {
+        throw new Error(
+          result?.message || "Unable to send the message. Please try again."
+        );
       }
 
       setStatus("success");
-      setStatusMessage(result.message || `Resend accepted your message for ${TARGET_PORTFOLIO_EMAIL}.`);
+      setStatusMessage(
+        `Your message was accepted for delivery to ${TARGET_PORTFOLIO_EMAIL}.`
+      );
       setFormData({ name: "", email: "", message: "" });
     } catch (err) {
-      // Network or delivery error: strictly preserve entered message
+      // Keep what the visitor typed so nothing is lost
       setStatus("error");
-      setErrorCode(err.message?.includes("not configured") ? "EMAIL_SERVICE_NOT_CONFIGURED" : "SEND_FAILED");
+      setErrorCode("SEND_FAILED");
       setStatusMessage(
-        err.message ||
-          `Failed to dispatch message directly to ${TARGET_PORTFOLIO_EMAIL}. Your text has been preserved above—please try again.`
+        err instanceof TypeError
+          ? "Network problem: could not reach the email service. Please check your connection and try again."
+          : err.message
       );
-    } finally {
-      submissionInProgress.current = false;
     }
   };
 
@@ -123,10 +111,10 @@ export default function ContactForm() {
               <polyline points="22 4 12 14.01 9 11.01" />
             </svg>
           </div>
-          <h3>Message Accepted</h3>
+          <h3>Message Sent!</h3>
           <p className="success-detail">{statusMessage}</p>
           <div className="success-destination">
-            <span className="dest-label">Recipient:</span>
+            <span className="dest-label">Sent to:</span>
             <strong className="dest-email">{TARGET_PORTFOLIO_EMAIL}</strong>
           </div>
           <button type="button" className="btn-send-another" onClick={handleResetForAnother}>
@@ -135,18 +123,6 @@ export default function ContactForm() {
         </div>
       ) : (
         <form className="contact-form direct-send-form" onSubmit={handleSubmit} noValidate>
-          {serverConfig.available === false && (
-            <div className="form-error-banner wide" role="alert">
-              <strong>{serverConfig.problem === "not-found" ? "Contact form endpoint is not deployed." : "Contact form endpoint is unavailable."}</strong>
-              <p className="error-text">{serverConfig.problem === "not-found" ? <>Deploy the project with its <code>api/contact</code> Vercel functions. The current site cannot send email until that endpoint exists.</> : "The site could not reach its contact status endpoint. Check the connection and Vercel deployment before sending."}</p>
-            </div>
-          )}
-          {serverConfig.available && serverConfig.configured === false && (
-            <div className="form-error-banner wide" role="alert">
-              <strong>Email delivery is not configured.</strong>
-              <p className="error-text">Add <code>RESEND_API_KEY</code> and a Resend-verified <code>EMAIL_FROM</code> in Vercel Project Settings → Environment Variables, then redeploy.</p>
-            </div>
-          )}
           <div className="form-heading-row">
             <h3>Direct Message</h3>
             <span className="destination-badge" title={`Sends directly to ${TARGET_PORTFOLIO_EMAIL}`}>
@@ -237,17 +213,6 @@ export default function ContactForm() {
               </div>
               <p className="error-text">{statusMessage}</p>
 
-              {errorCode === "EMAIL_SERVICE_NOT_CONFIGURED" && (
-                <div className="config-help-box">
-                  <p>
-                    <strong>Resend setup required:</strong>
-                  </p>
-                  <p>
-                    Add <code>RESEND_API_KEY</code> and a Resend-verified <code>EMAIL_FROM</code> in Vercel Project Settings → Environment Variables, then redeploy. Keep the API key server-side. Messages go to <code>{TARGET_PORTFOLIO_EMAIL}</code>.
-                  </p>
-                </div>
-              )}
-
               <p className="keep-note">
                 ✓ <strong>Your message has been preserved</strong> in the form above so you do not lose it.
               </p>
@@ -271,12 +236,6 @@ export default function ContactForm() {
                   <span className="spinner" aria-hidden="true" />
                   <span>Sending to {TARGET_PORTFOLIO_EMAIL}…</span>
                 </>
-              ) : serverConfig.available === false ? (
-                <span>Contact Form Offline</span>
-              ) : serverConfig.available !== true ? (
-                <span>Checking Email Setup…</span>
-              ) : serverConfig.configured === false ? (
-                <span>Email Setup Required</span>
               ) : status === "error" ? (
                 <>
                   <span>Try Sending Again</span>
